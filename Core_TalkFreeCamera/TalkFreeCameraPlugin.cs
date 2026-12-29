@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Reflection;
 using BepInEx;
 using KKAPI;
 using KKAPI.MainGame;
@@ -22,6 +23,16 @@ namespace KK_TalkFreeCamera
         public const string Version = "1.0.1";
 
         private IDisposable cleanup;
+        private static readonly Type RigidbodyType =
+            Type.GetType("UnityEngine.Rigidbody, UnityEngine.PhysicsModule")
+            ?? Type.GetType("UnityEngine.Rigidbody, UnityEngine");
+        private static readonly FieldInfo ViewColliderField =
+            typeof(BaseCameraControl_Ver2).GetField("viewCollider", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        private static Component GetRigidbody(GameObject go)
+        {
+            return RigidbodyType != null ? go.GetComponent(RigidbodyType) : go.GetComponent("Rigidbody");
+        }
 #if DEBUG // Hot reload
         private void OnDestroy() => cleanup.Dispose();
 #endif
@@ -45,11 +56,16 @@ namespace KK_TalkFreeCamera
             if (heroine == null)
                 return;
 
-            var maincamGo = Camera.main.gameObject;
+            var mainCam = Camera.main;
+            if (mainCam == null)
+                return;
+
+            var maincamGo = mainCam.gameObject;
             var ccv2 = maincamGo.GetComponent<CameraControl_Ver2>();
             if (ccv2 == null)
             {
                 Logger.LogInfo("Adding CameraControl_Ver2 to: " + maincamGo.GetFullPath());
+                var hadRigidbody = GetRigidbody(maincamGo) != null;
                 ccv2 = maincamGo.AddComponent<CameraControl_Ver2>();
                 ccv2.enabled = false;
                 
@@ -57,7 +73,20 @@ namespace KK_TalkFreeCamera
                 void Cleanup()
                 {
                     Logger.LogInfo("Removing added CameraControl_Ver2");
-                    Destroy(ccv2);
+                    if (ccv2 != null)
+                    {
+                        var viewCollider = ViewColliderField?.GetValue(ccv2) as Component;
+                        if (viewCollider != null)
+                            Destroy(viewCollider);
+                        Destroy(ccv2);
+                        ccv2 = null;
+                    }
+                    if (!hadRigidbody && maincamGo != null)
+                    {
+                        var rb = GetRigidbody(maincamGo);
+                        if (rb != null)
+                            Destroy(rb);
+                    }
                 }
 #if KK          // In KK it's destroyed
                 talkScene.OnDestroyAsObservable().Subscribe(_ => Cleanup());
@@ -69,7 +98,10 @@ namespace KK_TalkFreeCamera
             ccv2.enabled = !ccv2.enabled;
 
             if (ccv2.enabled)
-                ccv2.TargetSet(heroine.chaCtrl.objHead.transform, true);
+            {
+                if (heroine.chaCtrl != null && heroine.chaCtrl.objHead != null)
+                    ccv2.TargetSet(heroine.chaCtrl.objHead.transform, true);
+            }
             else
                 ccv2.Reset(1);
         }
